@@ -36,6 +36,7 @@ app.whenReady().then(() => {
   createWindow();
   if (process.env.REMOTE_CONTROL === "1") {
     require("../remote-control/server").startRemoteControl(win, {
+      host: process.env.REMOTE_CONTROL_HOST || undefined,
       port: Number(process.env.REMOTE_CONTROL_PORT) || undefined,
       token: process.env.REMOTE_CONTROL_TOKEN || undefined,
     });

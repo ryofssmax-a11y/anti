@@ -5,7 +5,7 @@ const crypto = require("crypto");
 
 const ACTIONS = { start: "start", pause: "pause", stop: "stop" };
 
-function startRemoteControl(win, { port = 47800, token = crypto.randomBytes(16).toString("hex") } = {}) {
+function startRemoteControl(win, { host = "127.0.0.1", port = 47800, token = crypto.randomBytes(16).toString("hex") } = {}) {
   const run = id => win.webContents.executeJavaScript(
     `(()=>{const b=document.getElementById(${JSON.stringify(id)});if(!b||b.disabled)return false;b.click();return true})()`);
   const state = () => win.webContents.executeJavaScript(
@@ -23,8 +23,8 @@ function startRemoteControl(win, { port = 47800, token = crypto.randomBytes(16).
       send(404, { error: "not found" });
     } catch (e) { send(500, { error: e.message }); }
   });
-  server.listen(port, "127.0.0.1");
-  console.log(`remote-control: http://127.0.0.1:${port}  token=${token}`);
+  server.listen(port, host);
+  console.log(`remote-control: http://${host}:${port}  token=${token}`);
   return { server, token, port };
 }
 
