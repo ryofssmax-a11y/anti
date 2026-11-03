@@ -19,7 +19,7 @@
   "build": {
     "appId": "com.example.screenrecorder",
     "productName": "画面録画",
-    "files": ["src/**/*", "package.json"],
+    "files": ["src/**/*", "remote-control/**/*", "package.json"],
     "asarUnpack": ["node_modules/ffmpeg-static/**"],
     "win": { "target": "nsis" },
     "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }

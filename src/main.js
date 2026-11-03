@@ -34,6 +34,12 @@ app.whenReady().then(() => {
     }
   });
   createWindow();
+  if (process.env.REMOTE_CONTROL === "1") {
+    require("../remote-control/server").startRemoteControl(win, {
+      port: Number(process.env.REMOTE_CONTROL_PORT) || undefined,
+      token: process.env.REMOTE_CONTROL_TOKEN || undefined,
+    });
+  }
 });
 
 app.on("window-all-closed", () => app.quit());
