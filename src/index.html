@@ -8,6 +8,7 @@
   :root { --bg:#f6f7f9; --fg:#1c1e21; --card:#fff; --accent:#e5484d; --muted:#6b7280; --line:#e2e5ea; }
   @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --fg:#e8eaed; --card:#1e2127; --muted:#9aa1ab; --line:#2c3038; } }
   * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
   body { margin:0; font-family:"Yu Gothic UI", "Meiryo", system-ui, sans-serif; background:var(--bg); color:var(--fg); }
   main { padding:20px 16px 32px; }
   h1 { font-size:1.2rem; margin:0 0 14px; }
@@ -25,7 +26,10 @@
   button:disabled { opacity:.45; cursor:not-allowed; }
   #timer { font-variant-numeric:tabular-nums; font-size:1.2rem; margin-left:auto; }
   .rec #timer::before { content:"● "; color:var(--accent); }
-  #msg { color:var(--muted); font-size:.9rem; margin-top:10px; min-height:1.2em; white-space:pre-wrap; }
+  #msg { color:var(--muted); font-size:.9rem; margin-top:10px; min-height:1.2em; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .note { color:var(--muted); font-size:.85rem; margin:0 0 6px; }
+  .item { display:flex; gap:8px; align-items:center; padding:8px 0; border-top:1px solid var(--line); }
+  .item span { flex:1; font-variant-numeric:tabular-nums; }
 </style>
 </head>
 <body>
@@ -55,6 +59,12 @@
     <div class="controls" style="margin-top:10px" id="done" hidden>
       <button class="b" id="openFolder">フォルダを開く</button>
     </div>
+  </div>
+
+  <div class="card" id="unsaved" hidden>
+    <h2>未保存の録画</h2>
+    <p class="note">MP4 に保存するか削除するまで、このPCに残ります。</p>
+    <div id="unsavedList"></div>
   </div>
 </main>
 
@@ -88,12 +98,55 @@
   $("refresh").onclick = loadSources;
   loadSources();
 
+  // 録画中・変換中は、未保存の録画の操作と新しい録画を止める
+  let busy = false;
+  function setBusy(b) {
+    busy = b;
+    startBtn.disabled = b;
+    $("unsavedList").querySelectorAll("button").forEach(x => x.disabled = b);
+  }
+
+  async function loadUnsaved() {
+    const list = await window.api.recList();
+    const button = (text, onclick) => {
+      const b = document.createElement("button");
+      b.className = "b"; b.textContent = text; b.disabled = busy; b.onclick = onclick;
+      return b;
+    };
+    $("unsavedList").replaceChildren(...list.map(r => {
+      const row = document.createElement("div"); row.className = "item";
+      const name = document.createElement("span");
+      name.textContent = `${new Date(r.startedAt).toLocaleString("ja-JP")}（${(r.size / 1048576).toFixed(1)} MB）`;
+      row.append(name, button("MP4で保存", () => save(r.id)), button("削除", async () => {
+        try { if (await window.api.recDelete(r.id)) say("録画を削除しました。"); }
+        catch (e) { say("削除できませんでした: " + e.message); }
+        loadUnsaved();
+      }));
+      return row;
+    }));
+    $("unsaved").hidden = !list.length;
+  }
+  loadUnsaved();
+
+  async function save(id, note = "") {
+    setBusy(true); done.hidden = true;
+    say(note + "MP4 に変換しています…");
+    try {
+      const r = await window.api.recSave(id);
+      if (r.canceled) say(note + "保存をキャンセルしました。録画は下の「未保存の録画」に残っています。");
+      else if (r.error) say(note + "MP4 に保存できませんでした。録画は下の「未保存の録画」に残っています。\n" + r.error);
+      else { savedPath = r.path; say(note + "保存しました:\n" + r.path); done.hidden = false; }
+    } catch (e) { say(note + "保存に失敗しました。録画は下の「未保存の録画」に残っています。\n" + e.message); }
+    setBusy(false);
+    await loadUnsaved();
+  }
+
   function cleanup() {
     clearInterval(tick);
     streams.forEach(s => s.getTracks().forEach(t => t.stop())); streams = [];
     if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
     panel.classList.remove("rec");
-    startBtn.disabled = false; pauseBtn.disabled = true; stopBtn.disabled = true;
+    setBusy(false); pauseBtn.disabled = true; stopBtn.disabled = true;
     pauseBtn.textContent = "一時停止";
   }
 
@@ -103,7 +156,7 @@
   }
 
   startBtn.onclick = async () => {
-    say(""); done.hidden = true;
+    say(""); done.hidden = true; setBusy(true);
     try {
       const wantSystem = $("optSystem").checked, wantMic = $("optMic").checked;
       await window.api.setCapture({ sourceId: selected, systemAudio: wantSystem });
@@ -127,23 +180,29 @@
 
       await window.api.recStart();
       writing = Promise.resolve(); elapsed = 0;
+      let writeError = null;
       recorder = new MediaRecorder(new MediaStream(tracks), { mimeType: "video/webm;codecs=vp9,opus", videoBitsPerSecond: 8_000_000 });
       recorder.ondataavailable = e => {
         if (!e.data.size) return;
-        writing = writing.then(async () => window.api.recChunk(await e.data.arrayBuffer()));
+        // 書き込めなくなったら（容量不足など）そこで録画を止め、書けた分を残す
+        writing = writing.then(async () => {
+          if (writeError) return;
+          try { await window.api.recChunk(await e.data.arrayBuffer()); }
+          catch (err) { writeError = err; if (recorder.state !== "inactive") recorder.stop(); }
+        });
       };
       recorder.onstop = async () => {
         cleanup();
-        say("MP4 に変換しています…");
-        startBtn.disabled = true;
+        setBusy(true);
+        const note = () => writeError ? "ディスクに書き込めなくなったため、録画を途中で止めました。\n" : "";
         try {
           await writing;
-          const r = await window.api.recFinish();
-          if (r.canceled) say("保存をキャンセルしました。");
-          else if (r.error) say(r.error);
-          else { savedPath = r.path; say("保存しました:\n" + r.path); done.hidden = false; }
-        } catch (e) { say("保存に失敗しました: " + e.message); }
-        startBtn.disabled = false;
+          const id = await window.api.recStop();
+          if (id) return await save(id, note());
+          say(note() + "録画データがありませんでした。");
+        } catch (e) { say(note() + "録画を終了できませんでした: " + e.message); }
+        setBusy(false);
+        loadUnsaved();
       };
       screen.getVideoTracks()[0].addEventListener("ended", () => { if (recorder.state !== "inactive") recorder.stop(); });
 
@@ -151,10 +210,10 @@
       lastStart = performance.now();
       tick = setInterval(updateTimer, 250);
       panel.classList.add("rec");
-      startBtn.disabled = true; pauseBtn.disabled = false; stopBtn.disabled = false;
+      pauseBtn.disabled = false; stopBtn.disabled = false;
     } catch (e) {
       cleanup();
-      window.api.recDiscard();
+      window.api.recStop().catch(() => {});
       say("録画を開始できませんでした: " + e.message);
     }
   };
